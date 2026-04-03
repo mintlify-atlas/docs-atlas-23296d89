@@ -1,0 +1,74 @@
+---
+title: "Anti-Ban Best Practices"
+description: "Keep your job site account safe while running automated applications."
+---
+
+Job sites monitor request patterns and may rate-limit or suspend accounts that send an unusual volume of automated traffic. QuickBot includes several layers of protection out of the box, and there are additional steps you can take to reduce risk further.
+
+## Built-in protections
+
+QuickBot applies the following safeguards automatically — no configuration required.
+
+**1. Request rate limiter**
+
+The queue in `services/queue.js` enforces a hard cap of **3 requests per second** (`RATE_LIMIT = 3`, `INTERVAL = 333 ms`). Every outgoing job-search or application request passes through this queue, so bursts of traffic cannot occur.
+
+**2. Per-request random delay**
+
+Each request includes an additional random delay of **700 – 1300 ms** (`700 + Math.random() * 600`) before it is dispatched. This prevents requests from arriving at perfectly regular intervals, which is a common automated-traffic signal.
+
+**3. Human-like delay between applications**
+
+After each individual job application, the engine inserts a random pause of **1 – 3 seconds** before the next application begins:
+
+```javascript
+await delay(1000 + Math.random() * 2000);
+```
+
+The `randomDelay(min, max)` helper in `core/antiBan.js` provides the same pattern with configurable bounds and is available for use in custom scripts or adapters.
+
+**4. Anti-401 request headers**
+
+All requests include `x-requested-with: XMLHttpRequest` to mimic standard browser AJAX behaviour and reduce the chance of receiving an immediate 401 rejection.
+
+**5. Exponential back-off on retry**
+
+When an application fails, the queue retries up to 3 times using exponential back-off:
+
+```javascript
+const delay = Math.pow(2, attempt) * 500 + Math.random() * 500;
+```
+
+For example: attempt 1 waits ~1 s, attempt 2 waits ~2 s, attempt 3 waits ~4 s, each with added jitter.
+
+**6. Session refresh on 401**
+
+`services/auth.js` exposes `refreshSession`, which reloads the active tab to renew session cookies when a 401 is detected, rather than immediately failing.
+
+## User recommendations
+
+<AccordionGroup>
+  <Accordion title="Run automation during off-peak hours">
+    Job sites enforce stricter rate limits when their servers are under heavy load (typically weekday mornings). Running automation in the evening or overnight reduces the chance that your request volume is flagged alongside legitimate peak traffic.
+  </Accordion>
+
+  <Accordion title="Use location and job-type filters">
+    Applying to every available job generates a high volume of requests in a short period. Use the location and job-type filters in the popup to target only relevant listings. Narrower filters mean fewer requests and a more human-like usage pattern.
+  </Accordion>
+
+  <Accordion title="Keep MAX_PARALLEL_APPLICATIONS at 2 or lower">
+    `config.js` sets `MAX_PARALLEL_APPLICATIONS: 2` by default. Increasing this value causes multiple simultaneous application requests, which substantially raises the traffic spike visible to the job site. Keep it at 2 or below.
+  </Accordion>
+
+  <Accordion title="Recapture templates regularly during long sessions">
+    GraphQL request templates are stored in memory in the background service worker. Session tokens embedded in those templates expire over time. For sessions longer than a few hours, navigate back to the job listings page periodically to let the interceptor recapture a fresh template with a valid token.
+  </Accordion>
+
+  <Accordion title="Stop and re-authenticate if you see 401/403 in logs">
+    A 401 or 403 error in the Live Activity Logs means the job site has rejected your session token. Stop automation immediately, log out of the job site, log back in, and allow the interceptor to recapture templates before restarting. Continuing to send requests with an expired session increases the likelihood of a temporary ban.
+  </Accordion>
+</AccordionGroup>
+
+<Warning>
+  Modifying `RATE_LIMIT` in `services/queue.js` or removing the delays in `core/antiBan.js` significantly increases the risk of rate-limiting and account suspension. The default values are conservative by design.
+</Warning>

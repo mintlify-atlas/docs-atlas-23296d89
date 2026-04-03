@@ -1,0 +1,91 @@
+---
+title: "Troubleshooting"
+description: "Fix common issues with QuickBot including login errors, missing templates, and failed applications."
+---
+
+<AccordionGroup>
+  <Accordion title='"Login Required" badge is red'>
+    **Cause:** QuickBot checks for session cookies by executing a script on the active tab (`document.cookie && document.cookie.length > 0`). If no cookies are found — because you are not logged in or the active tab is not on the job site — the badge turns red and the Start button is disabled.
+
+    **Fix:**
+    1. Switch to the job site tab (or open one).
+    2. Log in to your account.
+    3. Close and reopen the QuickBot popup to re-run the login check.
+
+    The badge should update to **Logged In** (green) once cookies are detected.
+  </Accordion>
+
+  <Accordion title='"Capture GraphQL request first" alert appears'>
+    **Cause:** `graphqlTemplate` in the background service worker is `null`. This variable is only set when the interceptor detects a GraphQL request on the page. If you open the popup before visiting the job listings page, or after Chrome has restarted (resetting in-memory state), the template will be missing.
+
+    **Fix:**
+    1. Navigate to the job listings page on your job site.
+    2. Perform any search or scroll the feed — this triggers a GraphQL request.
+    3. The interceptor captures it automatically and saves it to `background.js`.
+    4. Return to the popup and try starting automation again.
+  </Accordion>
+
+  <Accordion title="401 or 403 errors appear in the activity logs">
+    **Cause:** The session token embedded in the request template has expired. The job site is rejecting requests because the authorization credentials are no longer valid.
+
+    **Fix:**
+    1. QuickBot's `refreshSession` function will automatically reload the active tab to attempt a session refresh.
+    2. If 401/403 errors persist after the reload, log out of the job site manually, log back in, and allow the interceptor to recapture a fresh template.
+    3. Restart automation once the status badge shows green.
+  </Accordion>
+
+  <Accordion title='"Max retries reached" error in logs'>
+    **Cause:** QuickBot retried a job application 3 consecutive times (`CONFIG.MAX_RETRIES = 3`) and received a 401 or 403 response each time. This typically means the session token is fully expired and the automatic reload did not restore it.
+
+    **Fix:**
+    1. Stop automation.
+    2. Log out of the job site and log back in from scratch.
+    3. Browse to the job listings page to recapture templates.
+    4. Restart automation from the popup.
+  </Accordion>
+
+  <Accordion title="No jobs found, or 0 jobs returned after fetch">
+    **Cause:** The GraphQL query variables derived from the captured template do not match any available listings. This can happen when location names are too specific, when filters conflict, or when the captured template contains stale search parameters.
+
+    **Fix:**
+    1. Try broader location terms — for example, use `Canada` instead of `Mississauga`.
+    2. Remove restrictive job-type filters and try with a single, common type such as **Full-time**.
+    3. Recapture the template by performing a fresh, broad search on the job listings page before restarting.
+  </Accordion>
+
+  <Accordion title="Extension stops working after Chrome is restarted">
+    **Cause:** Chrome's Manifest V3 service workers are non-persistent. When Chrome restarts, the background service worker is reset and all in-memory data — including `graphqlTemplate` and `applyTemplate` — is cleared.
+
+    **Fix:**
+    1. Reload the job listings page after every Chrome restart.
+    2. Perform a search or scroll the feed to let the interceptor recapture templates.
+    3. Automation can then be started normally from the popup.
+  </Accordion>
+
+  <Accordion title='Start button does nothing, or the status badge shows "Error"'>
+    **Cause:** One of two things: there is no active tab available when the popup queries `chrome.tabs.query`, or the content script was not injected into the current page (for example, the page is a Chrome internal page, a PDF, or a domain not covered by the extension's `matches` rules).
+
+    **Fix:**
+    1. Make sure the active tab is a standard `.com` or `.ca` web page — not a `chrome://` URL, extension page, or local file.
+    2. Refresh the job site tab to allow the content script to be re-injected.
+    3. Reopen the popup and try again.
+
+    If the error persists, open the Chrome DevTools console for the background service worker (see below) for a specific error message.
+  </Accordion>
+</AccordionGroup>
+
+<Note>
+  For detailed error output, open Chrome DevTools, go to **Extensions** (`chrome://extensions`), find QuickBot, and click **Service worker** to open the background script console. Errors from `background.js`, `services/queue.js`, and `services/auth.js` are all logged there.
+</Note>
+
+<CardGroup cols={3}>
+  <Card title="Anti-Ban best practices" icon="shield" href="/guides/anti-ban">
+    Understand the built-in protections and how to avoid account restrictions.
+  </Card>
+  <Card title="Your first automation" icon="play" href="/guides/first-automation">
+    Step-by-step walkthrough for setting up and running your first session.
+  </Card>
+  <Card title="Installation" icon="download" href="/installation">
+    Install or reinstall the QuickBot Chrome extension.
+  </Card>
+</CardGroup>

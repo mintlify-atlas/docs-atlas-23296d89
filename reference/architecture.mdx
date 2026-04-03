@@ -1,0 +1,160 @@
+---
+title: "Architecture"
+description: "How QuickBot's components fit together: background service worker, content scripts, popup, and core engine."
+---
+
+QuickBot is a Manifest V3 Chrome extension that automates job applications across `.com` and `.ca` job sites. It is composed of four main components that communicate via `chrome.runtime.sendMessage` and `chrome.tabs.sendMessage`. The background service worker acts as a persistent hub for token storage and job fetching, while content scripts run inside the target job site pages, the popup provides the user-facing UI, and the core engine drives Puppeteer-based multi-profile automation.
+
+## Main components
+
+<CardGroup cols={2}>
+  <Card title="Background service worker" icon="server" href="/reference/architecture#background-service-worker">
+    Persists GraphQL and apply templates in memory. Handles `FETCH_JOBS`, `SAVE_TOKEN`, `GET_TEMPLATES`, `SAVE_GRAPHQL`, and `SAVE_APPLY` messages. Rate-limits outbound GraphQL calls via the queue service.
+  </Card>
+  <Card title="Content scripts" icon="code" href="/reference/architecture#content-scripts">
+    Injected into all `.com` and `.ca` pages. `interceptor.js` patches `window.fetch` and `XMLHttpRequest` to capture GraphQL and apply requests. `content.js` listens for `START_AUTOMATION` and drives the apply loop.
+  </Card>
+  <Card title="Popup" icon="layout-panel-top" href="/reference/architecture#popup">
+    The user interface rendered in `popup/popup.html`. Provides location and job-type filters, a login status badge, the **Start Automation** button, and a live log panel that streams `LOG` messages from the content script.
+  </Card>
+  <Card title="Core engine" icon="cpu" href="/reference/architecture#core-engine">
+    Puppeteer-based automation in `core/engine.js`. Manages per-profile browser sessions and job queues. Delegates site-specific fetch and apply logic to the adapter selected by `core/siteManager.js`.
+  </Card>
+</CardGroup>
+
+---
+
+## Background service worker
+
+`background.js` runs as the extension's persistent service worker (MV3). It holds two in-memory variables — `graphqlTemplate` and `applyTemplate` — that store the intercepted request shapes used to replay job queries and applications.
+
+**Responsibilities:**
+- Store and retrieve intercepted templates (`SAVE_GRAPHQL`, `SAVE_APPLY`, `GET_TEMPLATES`)
+- Fetch jobs from GraphQL endpoints with retry on 401/403 (`FETCH_JOBS`)
+- Persist and retrieve the auth token via `chrome.storage.local` (`SAVE_TOKEN`)
+- Rate-limit outbound requests through `services/queue.js`
+
+<Note>
+  Because MV3 service workers can be terminated by the browser at any time, `graphqlTemplate` and `applyTemplate` are held in module-level variables and will be lost if the worker is restarted. For durable persistence, the extension uses `chrome.storage.local` for tokens and profiles.
+</Note>
+
+---
+
+## Content scripts
+
+Two scripts are injected into every matching page (`*://*.com/*` and `*://*.ca/*`) in the order defined in `manifest.json`:
+
+1. **`content/interceptor.js`** — Patches `window.fetch` with two overrides:
+   - The first captures GraphQL and apply requests and broadcasts them via `window.postMessage` (`GRAPHQL_CAPTURE`, `APPLY_CAPTURE`).
+   - The second logs 401/403 responses by sending a `LOG` message to the runtime.
+   - It also patches `XMLHttpRequest.prototype.open` to intercept XHR-based 401/403 errors.
+
+2. **`content/content.js`** — Listens for `window.postMessage` events from the interceptor and forwards captured templates to the background via `chrome.runtime.sendMessage`. It also handles the `START_AUTOMATION` message from the popup, runs the job-fetch and filter loop, and observes the DOM for apply buttons via `MutationObserver`.
+
+<Warning>
+  `window.postMessage` is used as a bridge between the page context (where `interceptor.js` patches `fetch`) and the extension context (where `chrome.runtime` is available). This is necessary because content scripts injected via `manifest.json` run in an isolated world and cannot directly call `chrome.runtime` from within a patched `window.fetch`.
+</Warning>
+
+---
+
+## Popup
+
+`popup/popup.html` (with `popup/popup.js`) is the primary UI entry point. It loads when the user clicks the extension icon.
+
+**Key behaviors:**
+- On load, calls `checkLogin()` by executing a script in the active tab to check `document.cookie`.
+- Restores previously saved locations and job-type filters from `chrome.storage.local`.
+- Validates that at least one location and one job type are selected before enabling **Start Automation**.
+- Sends `START_AUTOMATION` via `chrome.tabs.sendMessage` to the active tab's content script.
+- Listens for `LOG` messages via `chrome.runtime.onMessage` and appends them to the log panel (capped at 50 entries).
+
+<Tip>
+  The popup saves your selected locations and job types to `chrome.storage.local` each time you start automation, so your last-used filters are restored the next time you open it.
+</Tip>
+
+---
+
+## Core engine
+
+`core/engine.js` manages Puppeteer browser sessions for each profile. It is intended for use in environments where Puppeteer is available (Node.js context or a bundled background environment), not directly in the MV3 service worker.
+
+**Key behaviors:**
+- Launches a separate Puppeteer browser per profile using persistent `userDataDir` paths under `puppeteer/profiles/<profileId>`.
+- Uses `puppeteer-extra` with the stealth plugin to reduce bot-detection signals.
+- Iterates over the user's active sites, calls the site adapter's `fetchJobs`, filters by location and job type, then calls `applyJob` with a random 1–3 second human-like delay between applications.
+- Falls back to UI-based Puppeteer apply (`adapter.apply`) if the fast API apply via `services/applyService.js` fails.
+- Site adapter selection is done by `core/siteManager.js`, which inspects the URL hostname: `.com` → `USAdapter`, `.ca` → `CanadaAdapter`, anything else → `DefaultAdapter`.
+
+---
+
+## File structure
+
+```
+QuickBot/
+├── manifest.json          # Extension manifest (MV3)
+├── background.js          # Service worker
+├── config.js              # Configuration constants
+├── content/
+│   ├── interceptor.js     # Fetch/XHR request interceptor
+│   ├── content.js         # Main content script
+│   └── domApply.js        # DOM-based apply helper
+├── popup/
+│   ├── popup.html/.js/.css  # Main popup UI
+│   ├── login.html/.js/.css  # Login screen
+│   └── dashboard.html/.js   # Profile dashboard
+├── core/
+│   ├── engine.js          # Automation engine (Puppeteer)
+│   ├── siteManager.js     # Adapter selector
+│   ├── templateManager.js # Template storage
+│   ├── interceptor.js     # Core interceptor logic
+│   └── antiBan.js         # Delay utilities
+├── services/
+│   ├── api.js             # GraphQL fetch + rate limiting
+│   ├── auth.js            # Profile auth management
+│   ├── applyEngine.js     # Apply orchestration
+│   ├── applyService.js    # Apply service layer
+│   ├── queue.js           # Request queue
+│   └── smartApply.js      # Smart apply selector
+├── sites/
+│   ├── canadaSite.js      # .ca site adapter
+│   ├── usSite.js          # .com site adapter
+│   └── defaultAdapter.js  # DOM fallback adapter
+└── utils/
+    ├── delay.js           # Delay helper
+    └── logger.js          # Logger utility
+```
+
+---
+
+## Message flow
+
+QuickBot's components communicate entirely through Chrome's messaging APIs. There are two primary flows:
+
+**Automation trigger flow**
+
+The popup sends `START_AUTOMATION` to the active tab's content script via `chrome.tabs.sendMessage`. The content script then fetches templates from the background with `GET_TEMPLATES`, fetches jobs by forwarding `FETCH_JOBS` to the background, and applies to each job using the captured templates. Log messages are sent back to the popup as `LOG` via `chrome.runtime.sendMessage`.
+
+```
+Popup
+  └─ chrome.tabs.sendMessage(START_AUTOMATION)
+       └─ content.js
+            ├─ chrome.runtime.sendMessage(GET_TEMPLATES) → background.js
+            ├─ chrome.runtime.sendMessage(FETCH_JOBS)    → background.js
+            └─ chrome.runtime.sendMessage(LOG)           → popup.js (log panel)
+```
+
+**Interceptor capture flow**
+
+The interceptor patches `window.fetch` in the page context and posts captured request shapes to the content script via `window.postMessage`. The content script forwards them to the background service worker for storage.
+
+```
+interceptor.js (page context)
+  └─ window.postMessage(GRAPHQL_CAPTURE | APPLY_CAPTURE)
+       └─ content.js (extension context)
+            ├─ chrome.runtime.sendMessage(SAVE_GRAPHQL) → background.js
+            └─ chrome.runtime.sendMessage(SAVE_APPLY)  → background.js
+```
+
+<Info>
+  For a full reference of every message type, payload shape, and direction, see the [Chrome message types](/reference/message-types) page.
+</Info>

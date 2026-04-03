@@ -1,0 +1,176 @@
+---
+title: "Multi-Profile Support"
+description: "Run independent automation queues for multiple job site accounts simultaneously."
+---
+
+## Overview
+
+QuickBot supports any number of independent profiles, each representing a separate job site account. Profiles run in parallel: each gets its own Puppeteer browser instance with a dedicated user data directory, its own token state, and its own job queue. A session error in one profile never interrupts another.
+
+## Profile storage
+
+All profiles are persisted in `chrome.storage.local` under the key `jobAutoProfiles`:
+
+```javascript
+const PROFILE_KEY = 'jobAutoProfiles'; // central storage key for profiles
+```
+
+Two helpers manage reads and writes:
+
+```javascript
+export async function getProfiles() {
+  return new Promise((resolve) => {
+    chrome.storage.local.get([PROFILE_KEY], (result) => {
+      resolve(result[PROFILE_KEY] || {});
+    });
+  });
+}
+
+export async function saveProfiles(profiles) {
+  return new Promise((resolve) => {
+    chrome.storage.local.set({ [PROFILE_KEY]: profiles }, () => resolve());
+  });
+}
+```
+
+`getProfiles` always returns an object (defaulting to `{}`), so callers do not need to guard against `null`.
+
+## Profile structure
+
+Each entry in the `jobAutoProfiles` map is keyed by `profileId` and contains the following fields:
+
+```javascript
+{
+  authToken: "Bearer eyJ...",   // JWT from the job site
+  csrfToken: "abc123",          // CSRF token for mutating requests
+  status: "idle",               // "idle" | "running"
+  queue: []                     // pending jobs to apply to
+}
+```
+
+<Info>
+The `status` field is updated to `"idle"` once `startProfileQueue` finishes processing all jobs and closes the browser. Checking this field from the dashboard gives a real-time view of which profiles are active.
+</Info>
+
+## Logging in a profile
+
+`login(profileId, email, password)` authenticates against the job site and creates or updates the profile's stored tokens:
+
+```javascript
+export async function login(profileId, email, password) {
+  const res = await apiRequest("/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ email, password })
+  });
+
+  const { authToken, csrfToken } = res;
+
+  const profiles = await getProfiles();
+  if (!profiles[profileId]) profiles[profileId] = { queue: [], status: 'idle' };
+
+  profiles[profileId].authToken = authToken;
+  profiles[profileId].csrfToken = csrfToken;
+  profiles[profileId].status = 'idle';
+
+  await saveProfiles(profiles);
+  updateHeaders(authToken, csrfToken);
+  return profiles[profileId];
+}
+```
+
+Calling `login` for an existing `profileId` overwrites its tokens — use this to re-authenticate an expired session without losing the queue.
+
+## Refreshing a session
+
+When a profile's cookies expire mid-run, `refreshSession(profile)` reloads the currently active browser tab so the site sets fresh session cookies:
+
+```javascript
+export async function refreshSession(profile) {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+
+  if (!tab?.id) {
+    console.warn('No active tab for session refresh');
+    return false;
+  }
+
+  await chrome.tabs.reload(tab.id);
+  await new Promise(r => setTimeout(r, 3000));
+
+  return true;
+}
+```
+
+Both the `canadaSite` and `usSite` adapters call `refreshSession` automatically when they receive a `401` or `403` response, then retry the request. You do not need to call this manually.
+
+## Per-profile browser isolation
+
+Each profile runs in its own Puppeteer browser instance with a separate `userDataDir`:
+
+```javascript
+async function launchProfileBrowser(profile) {
+  const browser = await puppeteer.launch({
+    headless: false,
+    userDataDir: `./puppeteer/profiles/${profile.id}`,
+    defaultViewport: null
+  });
+  return browser;
+}
+```
+
+The `multiProfileRunner.js` orchestrator iterates all active profiles and calls `startProfileQueue` for each:
+
+```javascript
+export async function runAllProfiles() {
+  const profiles = await getProfiles();
+
+  for (const profileId of Object.keys(profiles)) {
+    const profileData = profiles[profileId];
+    if (!profileData.active) continue; // only active profiles
+
+    const profilePath = path.join(profilesDir, profileId);
+    if (!fs.existsSync(profilePath)) fs.mkdirSync(profilePath, { recursive: true });
+
+    const browser = await puppeteer.launch({
+      headless: false,
+      userDataDir: profilePath
+    });
+
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1280, height: 800 });
+
+    startProfileQueue(profileId, profileData.queue || []);
+  }
+}
+```
+
+Profiles that have `active: false` are skipped. To re-enable a profile, set `active: true` in its storage entry.
+
+## Per-profile queue state
+
+The in-memory `profileQueues` map in `core/engine.js` tracks the running state of each profile independently:
+
+```javascript
+const profileQueues = {};
+
+// Each entry looks like:
+// profileQueues["profile_1"] = { running: true }
+```
+
+`startProfileQueue` checks `queueData.running` before starting, so triggering the same profile twice is safe — the second call exits immediately.
+
+<Note>
+Profile isolation is complete: if profile A encounters a `401` and fails to refresh its session, it logs an error and marks itself idle. Profile B continues running without interruption.
+</Note>
+
+## Dashboard view
+
+The popup dashboard (`popup/dashboard.html`) renders all stored profiles and their current queue state. From there you can add profiles, trigger login, and monitor which profiles are currently running.
+
+<CardGroup cols={2}>
+  <Card title="Automation Engine" icon="gear" href="/features/automation-engine">
+    How the engine processes each profile's queue.
+  </Card>
+  <Card title="Auth reference" icon="lock" href="/reference/auth">
+    Profile session management, token storage, and CSRF refresh.
+  </Card>
+</CardGroup>

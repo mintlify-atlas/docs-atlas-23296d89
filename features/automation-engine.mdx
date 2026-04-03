@@ -1,0 +1,180 @@
+---
+title: "Automation Engine"
+description: "How QuickBot fetches jobs, filters them, and applies at scale with retry logic."
+---
+
+## Overview
+
+The automation engine is the core orchestration layer of QuickBot. It coordinates profile sessions, site adapters, job fetching, filtering, and application — all within an isolated per-profile queue.
+
+The high-level flow for each profile run is:
+
+<Steps>
+  <Step title="startProfileQueue">
+    Loads the profile from storage, launches a dedicated Puppeteer browser instance, and begins iterating over active sites.
+  </Step>
+  <Step title="detectSiteAdapter">
+    Resolves the correct site adapter (US, CA, or default) based on the configured `siteId`.
+  </Step>
+  <Step title="fetchJobs">
+    Calls `adapter.fetchJobs(profile, filters)` to retrieve available job listings from the site's API.
+  </Step>
+  <Step title="Filter">
+    Skips any job that does not match the configured location or job type filters.
+  </Step>
+  <Step title="applyJob">
+    Calls `adapter.applyJob(profile, job, page)` for each matching job, with a human-like random delay between submissions.
+  </Step>
+</Steps>
+
+## startProfileQueue
+
+```javascript
+export async function startProfileQueue(profileId) {
+  if (!profileQueues[profileId]) profileQueues[profileId] = { running: false };
+  const queueData = profileQueues[profileId];
+
+  if (queueData.running) return;
+  queueData.running = true;
+
+  const profiles = await getProfiles();
+  const profile = profiles[profileId];
+  if (!profile) {
+    logger.error(`Profile ${profileId} not found`);
+    queueData.running = false;
+    return;
+  }
+
+  const userSettings = await getUserSettings();
+  const activeSites = userSettings.activeSites || [];
+
+  const browser = await launchProfileBrowser(profile);
+  const page = await browser.newPage();
+
+  for (const siteId of activeSites) {
+    const adapter = detectSiteAdapter(siteId);
+    const filters = userSettings.filters[siteId] || {};
+
+    let jobs = await adapter.fetchJobs(profile, filters);
+
+    for (const job of jobs) {
+      if (
+        (filters.locations?.length && !filters.locations.includes(job.location)) ||
+        (filters.jobTypes?.length && !filters.jobTypes.includes(job.type))
+      ) {
+        continue;
+      }
+
+      await adapter.applyJob(profile, job, page);
+      await delay(1000 + Math.random() * 2000);
+    }
+  }
+
+  await browser.close();
+  queueData.running = false;
+  profile.status = 'idle';
+  await saveProfiles(profiles);
+}
+```
+
+## Site adapter pattern
+
+`detectSiteAdapter(siteId)` returns an adapter object that exposes a consistent `fetchJobs` and `applyJob` interface. QuickBot ships with two built-in adapters:
+
+| Adapter | File | Used for |
+|---|---|---|
+| `canadaSite` | `sites/canadaSite.js` | `.ca` domains — direct API apply with schedule selection |
+| `usSite` | `sites/usSite.js` | `.com` domains — multi-step application flow |
+| `defaultAdapter` | `sites/defaultAdapter.js` | Fallback for any unrecognized site |
+
+Each adapter handles token expiry internally: if a `401` or `403` is received, it calls `refreshSession(profile)` and retries automatically before propagating an error.
+
+## addJobToQueue and stopProfileQueue
+
+`addJobToQueue` appends a single job to a profile's persisted queue and immediately triggers `startProfileQueue` if it is not already running:
+
+```javascript
+export async function addJobToQueue(profileId, job) {
+  const profiles = await getProfiles();
+  if (!profiles[profileId]) profiles[profileId] = { queue: [], status: 'idle' };
+  profiles[profileId].queue.push(job);
+  await saveProfiles(profiles);
+
+  logger.info(`Job ${job.id} added to profile ${profileId} queue`);
+  startProfileQueue(profileId);
+}
+```
+
+`stopProfileQueue` sets the `running` flag to `false`, which causes the queue loop to exit after the current job finishes:
+
+```javascript
+export function stopProfileQueue(profileId) {
+  if (profileQueues[profileId]) {
+    profileQueues[profileId].running = false;
+    logger.info(`Profile ${profileId} queue stopped`);
+  }
+}
+```
+
+## processJob — API-first with Puppeteer fallback
+
+For each job, the engine attempts a fast API apply first. If the API call fails (network error, invalid template, or a non-success response), it falls back to a full UI-driven apply via the site adapter and the Puppeteer `page` object:
+
+```javascript
+export async function processJob(job, profile, adapter, page) {
+  try {
+    // Fast API apply
+    const result = await applyToJob(job, profile);
+    if (result.success) return result;
+  } catch (err) {
+    console.warn('API error:', err.message);
+  }
+
+  // Fallback to UI apply
+  console.log('Falling back to UI apply');
+  return await adapter.apply(job, profile, page);
+}
+```
+
+## Human-like delay
+
+Between each application, the engine pauses for a randomized interval to avoid triggering rate limits or bot-detection heuristics:
+
+```javascript
+await delay(1000 + Math.random() * 2000);
+```
+
+This produces a pause between 1 and 3 seconds, drawn from a uniform distribution. The same pattern is used inside both the `canadaSite` and `usSite` adapters after a successful apply.
+
+<Note>
+The `randomDelay` helper in `core/antiBan.js` exposes a configurable version of this pattern (`min`/`max` parameters) for use in custom adapters or scripts.
+</Note>
+
+## Puppeteer stealth mode
+
+QuickBot uses `puppeteer-extra` with the `puppeteer-extra-plugin-stealth` plugin to reduce the browser's detectable automation fingerprint:
+
+```javascript
+import puppeteer from 'puppeteer-extra';
+import StealthPlugin from 'puppeteer-extra-plugin-stealth';
+
+puppeteer.use(StealthPlugin());
+```
+
+The stealth plugin patches common bot-detection signals such as `navigator.webdriver`, missing browser plugins, and inconsistent canvas fingerprints.
+
+<Warning>
+Setting `headless: true` in `launchProfileBrowser` increases detection risk on some job sites. The default configuration keeps headless mode disabled. Change this only if your target site does not run headless checks.
+</Warning>
+
+<CardGroup cols={3}>
+  <Card title="Multi-Profile Support" icon="users" href="/features/multi-profile">
+    Run independent queues for multiple accounts simultaneously.
+  </Card>
+  <Card title="Smart Apply" icon="bolt" href="/features/smart-apply">
+    How QuickBot chooses the fastest apply strategy for each job.
+  </Card>
+  <Card title="Rate Limiting" icon="gauge" href="/configuration/rate-limiting">
+    How the request queue enforces safe per-second limits.
+  </Card>
+</CardGroup>

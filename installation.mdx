@@ -1,0 +1,121 @@
+---
+title: "Installation"
+description: "Load QuickBot into Chrome as an unpacked extension from source."
+---
+
+QuickBot is a Chrome **Manifest V3** extension loaded directly from source. It is not distributed through the Chrome Web Store, so you install it as an unpacked extension using Chrome's built-in Developer mode.
+
+<Steps>
+  <Step title="Download or clone the repository">
+    Clone the repository using Git:
+
+    ```bash
+    git clone https://github.com/Obiorachibuike/QuickBot.git
+    ```
+
+    Or download the ZIP from GitHub and extract it to a permanent local folder. Do not move or delete this folder after loading the extension — Chrome reads it in place.
+  </Step>
+
+  <Step title="Open the Chrome Extensions page">
+    In Chrome, navigate to:
+
+    ```
+    chrome://extensions
+    ```
+
+    You can also reach it from the Chrome menu: **More tools** → **Extensions**.
+  </Step>
+
+  <Step title="Enable Developer mode">
+    In the top-right corner of the Extensions page, toggle on **Developer mode**.
+
+    <Tip>
+      Keep Developer mode enabled at all times. If you turn it off, Chrome will disable all unpacked extensions, including QuickBot, and you will need to re-enable and reload them.
+    </Tip>
+  </Step>
+
+  <Step title="Load the unpacked extension">
+    1. Click **Load unpacked**
+    2. In the file picker, navigate to and select the `QuickBot` folder (the one containing `manifest.json`)
+    3. Click **Select Folder**
+
+    QuickBot will appear in your extensions list with the name **Job Auto Apply**.
+  </Step>
+
+  <Step title="Pin the extension to the toolbar">
+    Click the puzzle-piece icon in the Chrome toolbar to open the extensions panel. Find **Job Auto Apply** and click the pin icon next to it.
+
+    Pinning gives you one-click access to the popup from any tab.
+  </Step>
+</Steps>
+
+## manifest.json
+
+The full extension manifest is shown below. Chrome uses this file to determine the extension's name, version, permissions, content scripts, and popup entry point.
+
+```json manifest.json
+{
+  "manifest_version": 3,
+  "name": "Job Auto Apply",
+  "version": "2.0",
+  "permissions": ["storage", "scripting", "tabs", "activeTab"],
+  "host_permissions": ["*://*.com/*", "*://*.ca/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["*://*.com/*", "*://*.ca/*"],
+      "js": [
+        "content/interceptor.js",
+        "services/api.js",
+        "services/applyEngine.js",
+        "services/queue.js",
+        "content/content.js"
+      ]
+    }
+  ],
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_icon": "icon.png"
+  }
+}
+```
+
+## Required permissions
+
+<Note>
+  QuickBot requests the minimum set of permissions needed to intercept session requests, manage settings, and communicate between the popup and content scripts.
+</Note>
+
+| Permission | Purpose |
+|---|---|
+| `storage` | Saves your locations, job types, and session tokens to `chrome.storage.local` so settings persist between popup sessions |
+| `scripting` | Injects the content scripts (`interceptor.js`, `applyEngine.js`, etc.) into job site pages to capture API templates and submit applications |
+| `tabs` | Queries the active tab to check your login status before starting automation |
+| `activeTab` | Sends the `START_AUTOMATION` message to the current tab when you click **Start Automation** in the popup |
+
+## Host permissions
+
+<Warning>
+  QuickBot only runs on `.com` and `.ca` domains (`*://*.com/*` and `*://*.ca/*`). It will not activate on any other top-level domain. If the job site you want to use is on a different TLD (e.g. `.co.uk`), the extension's content scripts and automation will not load on those pages.
+</Warning>
+
+The `host_permissions` field in `manifest.json` controls which sites QuickBot can access:
+
+```json
+"host_permissions": ["*://*.com/*", "*://*.ca/*"]
+```
+
+This covers US-based job sites (`.com`, e.g. Indeed) and Canadian job sites (`.ca`).
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Quick start" icon="rocket" href="/quickstart">
+    Run your first automated job application
+  </Card>
+  <Card title="Automation engine" icon="gears" href="/features/automation-engine">
+    Understand how the apply engine and request interceptor work
+  </Card>
+</CardGroup>

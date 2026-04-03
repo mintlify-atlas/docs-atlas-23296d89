@@ -1,0 +1,81 @@
+---
+title: "Your First Automation"
+description: "A complete walkthrough of running QuickBot from installation to your first batch of applications."
+---
+
+By the end of this guide, QuickBot will be automatically scanning job listings and submitting applications on your behalf — filtered by the locations and job types you choose.
+
+## Prerequisites
+
+- Google Chrome installed
+- QuickBot extension installed ([see Installation](/installation))
+- An active account on your target job site (Indeed, Workday, or another supported site)
+
+## Step-by-step walkthrough
+
+<Steps>
+  <Step title="Open your job site and log in">
+    Navigate to your job site in Chrome and sign in to your account. QuickBot checks for login status by reading browser cookies on the active tab — if no cookies are present, the status badge will show **Login Required** in red and automation will not start.
+  </Step>
+
+  <Step title="Let the interceptor capture request templates">
+    Browse to the job listings page (for example, search for any keyword or scroll the feed). QuickBot's interceptor automatically hooks into the page's network requests. When a GraphQL job-search request fires, it is captured and saved to the background service worker as `graphqlTemplate`. You do not need to do anything manually — just let the page load and trigger a search.
+
+    <Note>
+      If you skip this step, clicking "Start Automation" will display the alert **"Capture GraphQL request first"** and automation will not proceed.
+    </Note>
+  </Step>
+
+  <Step title="Open the QuickBot popup">
+    Click the QuickBot icon in the Chrome toolbar. The popup opens with the **Job Auto Apply** header and a status badge in the top-right corner.
+  </Step>
+
+  <Step title="Check the status badge">
+    The badge should read **Ready** (grey) or **Logged In** (green). Either state means QuickBot detected valid session cookies and is ready to run. If the badge is red and reads **Login Required**, return to the job site tab and log in before proceeding.
+  </Step>
+
+  <Step title="Add target locations">
+    Click the **Target Locations** input field, type a city or region name (for example, `Toronto` or `New York`), then press **Enter**. The location appears as a removable tag below the field. Repeat for each location you want to target. You must add at least one location before starting.
+
+    <Tip>
+      Use broader terms like `Canada` or `Remote` to widen your results if specific cities return few jobs.
+    </Tip>
+  </Step>
+
+  <Step title="Select job types">
+    Click the **Job Types** multi-select and choose one or more of: **Full-time**, **Part-time**, **Contract**, or **Freelance**. Each selection appears as a tag. You must select at least one type. Selected options are automatically disabled in the dropdown to prevent duplicates.
+  </Step>
+
+  <Step title='Click "Start Automation"'>
+    Press the **Start Automation** button. The button label changes to **Running...** and the status badge updates to **Running** (amber). QuickBot sends a `START_AUTOMATION` message to the content script, which begins fetching and processing jobs for each location in sequence.
+
+    When the first batch completes successfully, the badge turns green and reads **Started**.
+  </Step>
+
+  <Step title="Watch the Live Activity Logs panel">
+    The **Live Activity Logs** section at the bottom of the popup streams real-time status messages as QuickBot works through the job queue. The panel retains the most recent 50 entries and auto-scrolls.
+  </Step>
+</Steps>
+
+## Understanding log messages
+
+| Message | Meaning |
+|---|---|
+| `✅ Applied: [jobId]` | Application submitted successfully for this job. |
+| `⚠️ Retry N for [jobId]` | A transient error occurred; QuickBot is retrying with exponential back-off. |
+| `❌ Failed: [jobId]` | All retry attempts exhausted for this job; it was skipped. |
+
+<Note>
+  Keep Chrome open and the job site tab active during automation. If the tab is closed or Chrome is minimised to a point where the service worker is suspended, the current session will stop. Reopen the tab, let the interceptor recapture templates, and restart automation.
+</Note>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Anti-Ban best practices" icon="shield" href="/guides/anti-ban">
+    Learn how QuickBot's built-in protections work and what you can do to further reduce the risk of account restrictions.
+  </Card>
+  <Card title="Troubleshooting" icon="wrench" href="/guides/troubleshooting">
+    Fix common issues including login errors, missing templates, and failed applications.
+  </Card>
+</CardGroup>

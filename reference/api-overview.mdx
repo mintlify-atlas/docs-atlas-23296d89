@@ -1,0 +1,51 @@
+---
+title: "API Overview"
+description: "Internal module reference for QuickBot's JavaScript API surface."
+---
+
+QuickBot is organized as a set of internal JavaScript modules that handle job fetching, authentication, automated applying, and request queue management. Each module communicates within the Chrome extension via Chrome runtime messages and `chrome.storage.local`.
+
+<Note>
+  These are internal Chrome extension modules. They are not exposed as a public HTTP API — all calls happen within the extension's service worker and content scripts.
+</Note>
+
+## Modules
+
+| Module | File | Key exports |
+|--------|------|-------------|
+| API | `services/api.js` | `fetchGraphQL`, `API_ENDPOINTS` |
+| Auth | `services/auth.js` | `login`, `signup`, `getProfiles`, `refreshSession` |
+| Apply Engine | `services/applyEngine.js` | `applyJobs` |
+| Queue | `services/queue.js` | `enqueueRequest` |
+| Engine | `core/engine.js` | `startProfileQueue`, `addJobToQueue`, `stopProfileQueue`, `processJob` |
+
+## How modules fit together
+
+All outbound GraphQL requests flow through `fetchGraphQL` in `services/api.js`, which wraps each call in `enqueueRequest` from `services/queue.js` to enforce the rate limit (3 requests/second). Auth tokens and CSRF tokens are persisted in `chrome.storage.local` and injected into request headers by `services/auth.js`. The `core/engine.js` orchestrates per-profile Puppeteer sessions, pulling jobs from each profile's queue and delegating apply logic to the appropriate site adapter.
+
+```mermaid
+flowchart TD
+    A[Popup / Background] --> B[core/engine.js]
+    B --> C[services/auth.js]
+    B --> D[services/applyEngine.js]
+    D --> E[services/api.js]
+    E --> F[services/queue.js]
+    F --> G[Rate-limited GraphQL fetch]
+```
+
+## Reference pages
+
+<CardGroup cols={2}>
+  <Card title="Auth" icon="lock" href="/reference/auth">
+    Functions for managing profile sessions, tokens, and login state.
+  </Card>
+  <Card title="Apply Engine" icon="bolt" href="/reference/apply-engine">
+    Functions for fetching jobs and triggering automated applications.
+  </Card>
+  <Card title="Queue" icon="clock" href="/reference/queue">
+    Rate-limited request queue for safe API calls.
+  </Card>
+  <Card title="Config" icon="gear" href="/configuration/settings">
+    Global constants: `MAX_RETRIES`, `REQUEST_DELAY`, base URLs, and default headers.
+  </Card>
+</CardGroup>

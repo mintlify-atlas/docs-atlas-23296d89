@@ -1,0 +1,180 @@
+---
+title: "Smart Apply"
+description: "QuickBot tries the fastest apply method first and falls back gracefully when needed."
+---
+
+## Overview
+
+Different job sites expose different apply mechanisms. QuickBot's smart apply layer detects which method is appropriate for the current site and attempts strategies in order from fastest to most reliable, falling back automatically if an earlier method fails.
+
+## The three strategies
+
+<Steps>
+  <Step title="Direct API apply (.ca)">
+    For Canadian (`.ca`) sites, QuickBot posts directly to the captured apply endpoint with the job ID and selected schedule ID. This is the fastest path — no DOM interaction required.
+  </Step>
+  <Step title="Multi-step flow apply (.com)">
+    For US (`.com`) sites, QuickBot walks the application flow via a sequence of API calls: `start → step → submit`. This mirrors the multi-page application flow the site uses.
+  </Step>
+  <Step title="DOM click fallback">
+    If neither API method is applicable or both throw an error, QuickBot falls back to clicking the apply button in the DOM directly.
+  </Step>
+</Steps>
+
+## smartApply conditional logic
+
+`smartApply` resolves the correct strategy by inspecting `window.location.hostname`:
+
+```javascript
+async function smartApply(job, templates) {
+  const host = window.location.hostname;
+  const isCanada = host.endsWith(".ca");
+  const isUS = host.endsWith(".com");
+
+  try {
+    if (isCanada) return await applyDirect(job, templates.applyTemplate);
+    if (isUS) return await applyFlow(job);
+    return applyDOM(job);
+  } catch {
+    return applyDOM(job);
+  }
+}
+```
+
+The `try/catch` around the primary strategies ensures that any unexpected error automatically falls through to `applyDOM`, so an apply attempt is always made.
+
+In `services/smartApply.js`, the same routing logic is expressed inline:
+
+```javascript
+const host = window.location.hostname;
+const isCanada = host.endsWith(".ca");
+const isUS = host.endsWith(".com");
+
+if (isCanada) {
+  await applyDirect(job, templates.applyTemplate);
+} else if (isUS) {
+  await applyFlow(job);
+} else {
+  await applyDOM(job);
+}
+```
+
+## applyDirect (CA)
+
+`applyDirect` uses the captured `applyTemplate` to construct and send the application request:
+
+```javascript
+async function applyDirect(job, template) {
+  const body = JSON.parse(template.options.body);
+  body.jobId = job.id;
+  body.scheduleId = await selectBestSchedule(job);
+
+  return fetch(template.url, {
+    method: "POST",
+    headers: template.options.headers,
+    body: JSON.stringify(body),
+    credentials: "include"
+  });
+}
+```
+
+The template URL and headers come directly from the interceptor — they include the rotating tokens that the site requires. The body is mutated minimally: only `jobId` and `scheduleId` are updated.
+
+## Schedule selection
+
+Before calling `applyDirect`, QuickBot picks the best available schedule from the job listing using a priority order:
+
+```javascript
+async function selectBestSchedule(job) {
+  const schedules = job.schedules || [];
+
+  if (!schedules.length) throw new Error("No schedules");
+
+  const priorityOrder = ["Flexible", "Full-time", "Part-time"];
+
+  for (const type of priorityOrder) {
+    const found = schedules.find(s => s.type === type);
+    if (found) return found.id;
+  }
+
+  // Fallback to first available
+  return schedules[0].id;
+}
+```
+
+The priority order is: **Flexible > Full-time > Part-time > first available**. If none of the named types are present, the first schedule in the array is used.
+
+## applyFlow (US)
+
+For `.com` sites, QuickBot steps through the multi-stage application flow:
+
+```javascript
+async function applyFlow(job) {
+  await fetch("/application/start", { credentials: "include" });
+  await fetch("/application/step", { credentials: "include" });
+  return fetch("/application/submit", { credentials: "include" });
+}
+```
+
+Each step uses the session cookies already present in the browser (`credentials: "include"`). The flow mirrors the network calls a user would make by clicking through the application form manually.
+
+## applyDOM (fallback)
+
+When API methods are unavailable or fail, QuickBot finds the apply button in the DOM and clicks it:
+
+```javascript
+function applyDOM(job) {
+  const btn = document.querySelector("button.apply");
+  if (btn) btn.click();
+}
+```
+
+The full `domApply.js` implementation extends this by waiting for the application modal to appear and filling form fields based on site type:
+
+```javascript
+export async function applyJob(button, siteType, options = {}) {
+  if (!button) return;
+
+  button.click();
+
+  await waitForElement(".job-modal, .application-form");
+
+  if (siteType === "us") {
+    fillUSForm(options);
+    clickNextUS();
+  } else {
+    fillCAForm(options);
+    selectScheduleCA();
+  }
+}
+```
+
+## selectSchedule helper
+
+A simpler schedule selector in `smartApply.js` picks the first available schedule without priority ordering:
+
+```javascript
+async function selectSchedule(job) {
+  const scheduleId = job.schedules?.[0]?.id;
+  if (!scheduleId) throw new Error("No schedule available");
+  return scheduleId;
+}
+
+// Used inside applyDirect
+body.scheduleId = await selectSchedule(job);
+```
+
+This variant is used when schedule-type preference is not relevant (for example, in site adapters that do not expose typed schedules).
+
+<Tip>
+If apply attempts fail consistently, the most common cause is a stale session template. Navigate to the job listings page and let the interceptor recapture the apply endpoint — this typically resolves the issue without any other changes.
+</Tip>
+
+<CardGroup cols={2}>
+  <Card title="Request Interceptor" icon="radar" href="/features/request-interceptor">
+    How QuickBot captures the live API templates that applyDirect depends on.
+  </Card>
+  <Card title="Site Adapters" icon="plug" href="/configuration/site-adapters">
+    How QuickBot selects the right adapter for each job site domain.
+  </Card>
+</CardGroup>

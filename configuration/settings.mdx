@@ -1,0 +1,154 @@
+---
+title: "Settings"
+description: "Configure QuickBot's automation behavior through the popup UI and config.js."
+---
+
+QuickBot has two layers of settings: **UI settings** configured through the popup, and **source config** defined in `config.js`. UI settings control what to search for (locations and job types), while source config controls how automation behaves (retries, delays, parallelism).
+
+## UI settings
+
+The popup provides two inputs that control every automation run.
+
+### Target locations
+
+Type a city or region into the location input and press **Enter** to add it as a tag. You can add as many locations as you need. Each tag can be removed individually.
+
+```javascript popup/popup.js
+locInput.addEventListener("keypress", (e) => {
+  if (e.key !== "Enter") return;
+
+  const value = locInput.value.trim();
+  if (!value || selectedLocations.includes(value)) return;
+
+  selectedLocations.push(value);
+  renderTags("location-tags", selectedLocations);
+  validateForm(false);
+  locInput.value = "";
+});
+```
+
+### Job types
+
+Select from the **job-types** multi-select. Available options are:
+
+- Full-time
+- Part-time
+- Contract
+- Freelance
+
+Each selection is added as a tag and the option is disabled in the dropdown to prevent duplicates.
+
+```javascript popup/popup.js
+jobSelect.addEventListener("change", () => {
+  const selected = [...jobSelect.selectedOptions].map(o => o.value);
+  selected.forEach(val => {
+    if (!selectedJobTypes.includes(val)) selectedJobTypes.push(val);
+
+    const option = Array.from(jobSelect.options).find(o => o.value === val);
+    if (option) option.disabled = true;
+    option.selected = false;
+  });
+
+  renderTags("jobtype-tags", selectedJobTypes, jobSelect);
+  validateForm(false);
+});
+```
+
+<Note>
+  At least one location and one job type are required before automation can start. The Start button will be blocked and inline errors displayed if either field is empty.
+</Note>
+
+## Persisting settings
+
+Settings are saved to `chrome.storage.local` as `{ locations: [], types: [] }` whenever automation is started.
+
+<AccordionGroup>
+  <Accordion title="How settings are saved">
+    When you click **Start Automation**, the current selections are written to local storage before the automation message is dispatched to the content script.
+
+    ```javascript popup/popup.js
+    function saveSettings(settings) {
+      try {
+        chrome.storage.local.set({ settings });
+      } catch (err) {
+        console.error("Storage save error:", err);
+      }
+    }
+    ```
+
+    On the next popup open, saved settings are restored automatically:
+
+    ```javascript popup/popup.js
+    function loadSettings(callback) {
+      try {
+        chrome.storage.local.get("settings", (data) => {
+          callback(data.settings || {});
+        });
+      } catch {
+        callback({});
+      }
+    }
+    ```
+
+    The restored data is used to re-populate both the `selectedLocations` and `selectedJobTypes` arrays and re-render the tag UI:
+
+    ```javascript popup/popup.js
+    loadSettings((settings) => {
+      selectedLocations = settings.locations || [];
+      selectedJobTypes = settings.types || [];
+      renderTags("location-tags", selectedLocations);
+      renderTags("jobtype-tags", selectedJobTypes, jobSelect);
+    });
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Source config (`config.js`)
+
+`config.js` exposes three exported constants that control automation behavior at the code level.
+
+### CONFIG
+
+```javascript config.js
+export const CONFIG = {
+  MAX_RETRIES: 3,
+  REQUEST_DELAY: 1000,
+  MAX_PARALLEL_APPLICATIONS: 2
+};
+```
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `MAX_RETRIES` | `3` | How many times to retry a failed job application before marking it as failed. |
+| `REQUEST_DELAY` | `1000` | Base delay in milliseconds between requests. |
+| `MAX_PARALLEL_APPLICATIONS` | `2` | Maximum number of concurrent application attempts. |
+
+### API_CONFIG
+
+```javascript config.js
+export const API_CONFIG = {
+  HEADERS: {
+    "Authorization": "",
+    "X-CSRF-TOKEN": "",
+    "Content-Type": "application/json"
+  },
+  BASE_URLS: {
+    US: "https://example.com",
+    CA: "https://example.ca"
+  }
+};
+```
+
+The `Authorization` and `X-CSRF-TOKEN` headers are populated at runtime from the active session. `BASE_URLS` sets the root domain for each regional adapter.
+
+### SUPPORTED_SITES
+
+```javascript config.js
+export const SUPPORTED_SITES = ["indeed", "workday"];
+```
+
+Only sites listed here are eligible for automation. Requests from other origins are ignored.
+
+<Warning>
+  Editing `config.js` requires reloading the extension. Go to `chrome://extensions`, find QuickBot, and click the reload icon after saving changes. Running automation without reloading will use the old values.
+</Warning>

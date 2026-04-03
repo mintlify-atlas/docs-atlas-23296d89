@@ -1,0 +1,107 @@
+{
+  "projectType": "saas",
+  "projectName": "QuickBot — Job Auto Apply",
+  "projectDescription": "A Chrome extension that automates job applications across US and Canadian job sites using intelligent request interception, multi-profile support, and rate-limited API/DOM-based apply flows.",
+  "theme": "luma",
+  "primaryColor": "#4F46E5",
+  "lightColor": "#EEF2FF",
+  "darkColor": "#1E1B4B",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "installation"
+            ]
+          },
+          {
+            "group": "Core Features",
+            "pages": [
+              "features/automation-engine",
+              "features/multi-profile",
+              "features/request-interceptor",
+              "features/smart-apply"
+            ]
+          },
+          {
+            "group": "Configuration",
+            "pages": [
+              "configuration/settings",
+              "configuration/site-adapters",
+              "configuration/rate-limiting"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/first-automation",
+              "guides/anti-ban",
+              "guides/troubleshooting"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Reference",
+        "groups": [
+          {
+            "group": "API Reference",
+            "pages": [
+              "reference/api-overview",
+              "reference/auth",
+              "reference/apply-engine",
+              "reference/queue"
+            ]
+          },
+          {
+            "group": "Architecture",
+            "pages": [
+              "reference/architecture",
+              "reference/message-types"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Automated job application submission on US (.com) and Canadian (.ca) job sites",
+    "Multi-profile support with independent queues and session management",
+    "Request interception to capture live GraphQL and apply API templates",
+    "Smart apply engine with API-first flow and DOM-click fallback",
+    "Rate-limited request queue to avoid bot detection and 401/403 errors",
+    "Puppeteer-powered stealth browser automation with per-profile user data directories",
+    "Live activity log panel in the popup dashboard",
+    "Auto retry with exponential backoff on failed applications",
+    "Location and job type filtering before applying",
+    "CSRF and JWT token management with automatic session refresh"
+  ],
+  "publicApiSurface": [
+    "fetchGraphQL(query, variables, site, retries) — services/api.js",
+    "enqueueRequest(fn) — services/queue.js",
+    "applyJobs(site, options) — services/applyEngine.js",
+    "startProfileQueue(profileId) — core/engine.js",
+    "addJobToQueue(profileId, job) — core/engine.js",
+    "stopProfileQueue(profileId) — core/engine.js",
+    "processJob(job, profile, adapter, page) — core/engine.js",
+    "login(profileId, email, password) — services/auth.js",
+    "signup(email, password) — services/auth.js",
+    "refreshCsrf(profileId) — services/auth.js",
+    "refreshSession(profile) — services/auth.js",
+    "getProfiles() — services/auth.js",
+    "saveProfiles(profiles) — services/auth.js",
+    "getSiteSession(siteUrl) — services/auth.js",
+    "getSiteAdapter(url) — core/siteManager.js",
+    "templateManager.getTemplates(site) — core/templateManager.js",
+    "templateManager.saveTemplate(site, template) — core/templateManager.js",
+    "randomDelay(min, max) — core/antiBan.js",
+    "fetchJobs(profile, filters) — sites/canadaSite.js",
+    "applyJob(profile, job) — sites/canadaSite.js",
+    "Chrome message types: START_AUTOMATION, FETCH_JOBS, SAVE_TOKEN, GET_TEMPLATES, SAVE_GRAPHQL, SAVE_APPLY, LOG"
+  ]
+}

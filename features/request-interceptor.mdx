@@ -1,0 +1,147 @@
+---
+title: "Request Interceptor"
+description: "How QuickBot captures live GraphQL and apply API templates from your browser session."
+---
+
+## Overview
+
+Job site APIs use rotating authentication tokens embedded in each request. QuickBot cannot generate these tokens independently — instead, it captures them live from your authenticated browser session by intercepting outgoing `fetch` calls as they happen naturally while you browse the site.
+
+<Note>
+Template capture is fully automatic. Simply browse to the job listings page while QuickBot is active and it will capture the required templates in the background.
+</Note>
+
+## The fetch override
+
+`content/interceptor.js` is injected into the job site page as a content script. It wraps `window.fetch` before any page code runs, inspecting every outgoing request URL:
+
+```javascript
+(function () {
+  const originalFetch = window.fetch;
+  window.fetch = async (...args) => {
+    const [url, options] = args;
+
+    if (!options) return originalFetch(...args);
+
+    if (url.includes("graphql")) {
+      window.postMessage({
+        type: "GRAPHQL_CAPTURE",
+        payload: { url, options }
+      }, "*");
+    }
+
+    if (url.includes("apply") || url.includes("application") || url.includes("schedule")) {
+      window.postMessage({
+        type: "APPLY_CAPTURE",
+        payload: { url, options }
+      }, "*");
+    }
+
+    return originalFetch(...args);
+  };
+})();
+```
+
+The original `fetch` is always called — the interceptor is read-only and never blocks or modifies the actual request.
+
+## Message relay chain
+
+Because injected scripts cannot access the Chrome extension API directly, captured data travels through a three-step relay:
+
+<Steps>
+  <Step title="interceptor.js → page">
+    The fetch wrapper calls `window.postMessage` with type `GRAPHQL_CAPTURE` or `APPLY_CAPTURE` and the full `{ url, options }` payload.
+  </Step>
+  <Step title="content.js listens on the page">
+    The content script receives the message via `window.addEventListener("message", ...)` and forwards it to the extension background:
+
+    ```javascript
+    window.addEventListener("message", (event) => {
+      if (event.data.type === "GRAPHQL_CAPTURE") {
+        chrome.runtime.sendMessage({ type: "SAVE_GRAPHQL", data: event.data.payload });
+      }
+      if (event.data.type === "APPLY_CAPTURE") {
+        chrome.runtime.sendMessage({ type: "SAVE_APPLY", data: event.data.payload });
+      }
+    });
+    ```
+  </Step>
+  <Step title="background.js stores the templates">
+    The background service worker receives `SAVE_GRAPHQL` and `SAVE_APPLY` messages and stores the payloads in memory as `graphqlTemplate` and `applyTemplate`.
+  </Step>
+</Steps>
+
+## XHR monitoring
+
+In addition to `fetch`, the interceptor also wraps `XMLHttpRequest.prototype.open` to detect `401` and `403` responses from XHR-based requests:
+
+```javascript
+const originalOpen = XMLHttpRequest.prototype.open;
+XMLHttpRequest.prototype.open = function(method, url) {
+  this.addEventListener("load", function() {
+    if (this.status === 401 || this.status === 403) {
+      chrome.runtime.sendMessage({
+        type: "LOG",
+        message: `XHR 401/403: ${url}`
+      });
+    }
+  });
+  return originalOpen.apply(this, arguments);
+};
+```
+
+These events are logged for diagnostics and can trigger session refresh logic in the automation engine.
+
+## Template storage and retrieval
+
+Templates are kept in memory in the background service worker. They are not persisted to `chrome.storage`, which keeps them current — a stale template in storage could cause silent apply failures.
+
+To retrieve the captured templates from a content script or popup, send a `GET_TEMPLATES` message:
+
+```javascript
+const templates = await new Promise((resolve) => {
+  chrome.runtime.sendMessage(
+    { type: "GET_TEMPLATES" },
+    (response) => resolve(response)
+  );
+});
+```
+
+The response object contains:
+
+| Field | Description |
+|---|---|
+| `graphqlTemplate` | The captured GraphQL request (`url` + `options`) used to fetch job listings |
+| `applyTemplate` | The captured apply/schedule request used by `applyDirect` |
+
+## 401/403 monitoring via fetch
+
+A second fetch wrapper in `interceptor.js` watches all responses (not just graphql/apply URLs) and reports authorization errors back to the extension:
+
+```javascript
+const originalFetch = window.fetch;
+window.fetch = async (...args) => {
+  const response = await originalFetch(...args);
+  if (response.status === 401 || response.status === 403) {
+    console.warn("Intercepted forbidden response:", args[0], response.status);
+    chrome.runtime.sendMessage({
+      type: "LOG",
+      message: `401/403 intercepted on: ${args[0]}`
+    });
+  }
+  return response;
+};
+```
+
+<Warning>
+Templates are stored in memory only. If the extension's service worker restarts (which Chrome may do after a period of inactivity), the templates are lost. Recapture them by navigating to the job listings page again — the interceptor will pick them up automatically.
+</Warning>
+
+<CardGroup cols={2}>
+  <Card title="Smart Apply" icon="bolt" href="/features/smart-apply">
+    How captured templates are used to apply to jobs.
+  </Card>
+  <Card title="Automation Engine" icon="gear" href="/features/automation-engine">
+    How the engine uses templates during the apply loop.
+  </Card>
+</CardGroup>

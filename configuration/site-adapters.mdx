@@ -1,0 +1,215 @@
+---
+title: "Site Adapters"
+description: "How QuickBot selects the right automation strategy based on the job site domain."
+---
+
+QuickBot uses an **adapter pattern** to apply the correct automation strategy for each job site. When a job URL is processed, `getSiteAdapter(url)` in `core/siteManager.js` inspects the hostname and returns the matching adapter module. No user configuration is required — selection is entirely automatic.
+
+## Adapter selection
+
+```javascript core/siteManager.js
+import USAdapter from '../sites/usSite.js';
+import CanadaAdapter from '../sites/canadaSite.js';
+import DefaultAdapter from '../sites/defaultAdapter.js';
+
+export function getSiteAdapter(url) {
+  try {
+    const hostname = new URL(url).hostname;
+
+    if (hostname.endsWith('.com')) return USAdapter;
+    if (hostname.endsWith('.ca')) return CanadaAdapter;
+    return DefaultAdapter;
+  } catch (err) {
+    console.error('Invalid URL:', url);
+    return DefaultAdapter;
+  }
+}
+```
+
+If the URL cannot be parsed, `getSiteAdapter` logs an error and falls back to the Default adapter rather than throwing.
+
+## Adapter reference
+
+| Domain suffix | Adapter | Apply method |
+|---------------|---------|--------------|
+| `.com` | US Adapter | API-based application with schedule selection and session refresh |
+| `.ca` | Canada Adapter | Direct API with Bearer token, schedule ID selection, and auto session refresh on 401 |
+| Other | Default Adapter | DOM click fallback using `.apply-btn` selector |
+
+## Canada adapter (`sites/canadaSite.js`)
+
+The Canada adapter communicates with the `.ca` API directly using a Bearer token from the active profile.
+
+**Fetching jobs** — `fetchJobs` requests the job list with `Authorization: Bearer <token>` and applies `locations` and `jobTypes` filters client-side:
+
+```javascript sites/canadaSite.js
+export async function fetchJobs(profile, filters = {}) {
+  try {
+    const url = 'https://api.example.ca/jobs';
+    const response = await apiFetch(profile, url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${profile.token}`
+      }
+    });
+
+    if (response.status === 401 || response.status === 403) {
+      logger.warn(`Token expired for profile ${profile.id}, refreshing...`);
+      await refreshSession(profile);
+      return fetchJobs(profile, filters);
+    }
+
+    let jobs = await response.json();
+
+    if (filters.locations?.length) {
+      jobs = jobs.filter(job => filters.locations.includes(job.location));
+    }
+    if (filters.jobTypes?.length) {
+      jobs = jobs.filter(job => filters.jobTypes.includes(job.type));
+    }
+
+    return jobs;
+  } catch (err) {
+    logger.error(`Failed to fetch CA jobs for profile ${profile.id}: ${err}`);
+    return [];
+  }
+}
+```
+
+**Applying to a job** — `applyJob` picks the first available `scheduleId` from the job object, POSTs it to the apply endpoint, and handles 401/403 by refreshing the session and retrying once:
+
+```javascript sites/canadaSite.js
+export async function applyJob(profile, job) {
+  try {
+    const scheduleId = job.schedules?.[0]?.id;
+    if (!scheduleId) throw new Error('No available schedule');
+
+    const url = `https://api.example.ca/jobs/${job.id}/apply`;
+    const payload = { scheduleId };
+
+    const response = await apiFetch(profile, url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${profile.token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(payload)
+    });
+
+    if (response.status === 401 || response.status === 403) {
+      await refreshSession(profile);
+      return applyJob(profile, job);
+    }
+
+    if (!response.ok) throw new Error(`Apply failed: ${response.statusText}`);
+
+    logger.info(`Profile ${profile.id} successfully applied to CA job ${job.id}`);
+    await delay(1000 + Math.random() * 2000);
+    return true;
+  } catch (err) {
+    logger.error(`Profile ${profile.id} failed to apply to CA job ${job.id}: ${err}`);
+    return false;
+  }
+}
+```
+
+## US adapter (`sites/usSite.js`)
+
+The US adapter follows the same structure as the Canada adapter but targets `.com` endpoints. It fetches jobs with a Bearer token, filters by location and type, and applies using a `scheduleId` from the first available schedule. Session refresh on 401/403 is also supported.
+
+```javascript sites/usSite.js
+export async function applyJob(profile, job) {
+  try {
+    const scheduleId = job.schedules?.[0]?.id; // pick first schedule
+    if (!scheduleId) throw new Error('No available schedule');
+
+    const url = `https://api.example.com/us/jobs/${job.id}/apply`;
+    const payload = { scheduleId };
+
+    const response = await apiFetch(profile, url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${profile.token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(payload)
+    });
+
+    if (response.status === 401 || response.status === 403) {
+      await refreshSession(profile);
+      return applyJob(profile, job); // retry
+    }
+
+    if (!response.ok) throw new Error(`Apply failed: ${response.statusText}`);
+
+    logger.info(`Profile ${profile.id} successfully applied to US job ${job.id}`);
+    await delay(1000 + Math.random() * 2000); // human-like delay
+    return true;
+  } catch (err) {
+    logger.error(`Profile ${profile.id} failed to apply to US job ${job.id}: ${err}`);
+    return false;
+  }
+}
+```
+
+## Default adapter (`sites/defaultAdapter.js`)
+
+The Default adapter is a class-based fallback for any domain that does not match `.com` or `.ca`. It reads job listings from the DOM and clicks the apply button, simulating a user interaction.
+
+```javascript sites/defaultAdapter.js
+export class DefaultAdapter {
+  constructor(siteId) {
+    this.siteId = siteId;
+  }
+
+  async getJobs(filters = {}) {
+    console.warn(`[${this.siteId}] Using default getJobs (DOM fallback).`);
+    const jobs = Array.from(document.querySelectorAll('.job-card')).map((el) => ({
+      id: el.dataset.jobId,
+      title: el.querySelector('.job-title')?.innerText || '',
+      location: el.querySelector('.job-location')?.innerText || '',
+      type: el.querySelector('.job-type')?.innerText || 'Full-time',
+      site: this.siteId
+    }));
+
+    return jobs.filter((job) => {
+      let pass = true;
+      if (filters.locations?.length) {
+        pass = pass && filters.locations.includes(job.location);
+      }
+      if (filters.jobTypes?.length) {
+        pass = pass && filters.jobTypes.includes(job.type);
+      }
+      return pass;
+    });
+  }
+
+  async apply(job, profile) {
+    console.warn(`[${this.siteId}] Using default apply (UI fallback) for job ${job.id}`);
+    const jobCard = document.querySelector(`[data-job-id="${job.id}"]`);
+    if (!jobCard) throw new Error('Job card not found');
+
+    const applyBtn = jobCard.querySelector('.apply-btn');
+    if (!applyBtn) throw new Error('Apply button not found');
+    applyBtn.click();
+
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    console.log(`[${this.siteId}] Applied to job ${job.id} using fallback`);
+  }
+}
+```
+
+The DOM fallback expects job cards to have a `data-job-id` attribute and a child `.apply-btn` element. If the site structure differs, the adapter will throw and the job will be marked as failed.
+
+<Note>
+  Adapter selection is fully automatic based on the URL. You do not need to configure anything to switch between adapters — QuickBot picks the right one for every job link it processes.
+</Note>
+
+<CardGroup cols={2}>
+  <Card title="Smart Apply" icon="wand-magic-sparkles" href="/features/smart-apply">
+    See how QuickBot decides when and how to apply to each job.
+  </Card>
+  <Card title="Automation engine" icon="gear" href="/features/automation-engine">
+    Understand the engine that drives each application run.
+  </Card>
+</CardGroup>

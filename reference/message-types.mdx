@@ -1,0 +1,381 @@
+---
+title: "Chrome message types"
+description: "Complete reference for all chrome.runtime messages used by QuickBot."
+---
+
+QuickBot's components communicate exclusively through Chrome's two messaging APIs:
+
+- **`chrome.runtime.sendMessage`** — sends a message to any listener registered with `chrome.runtime.onMessage` (typically the background service worker or the popup).
+- **`chrome.tabs.sendMessage`** — sends a message to a content script running in a specific tab.
+
+The tables below document every message type, its direction, payload shape, and expected response.
+
+<Note>
+  Any listener that sends a response asynchronously must return `true` from the `onMessage` handler. This tells Chrome to keep the message channel open until `sendResponse` is called. See the [async response example](#sending-and-receiving-messages) below.
+</Note>
+
+---
+
+## Message types
+
+<AccordionGroup>
+
+  <Accordion title="START_AUTOMATION" icon="play">
+
+| Field | Value |
+|-------|-------|
+| **Sender** | Popup (`popup.js` via `chrome.tabs.sendMessage`) |
+| **Receiver** | Content script (`content.js`) |
+| **Async response required** | No |
+
+**Payload**
+
+```typescript
+{
+  type: "START_AUTOMATION";
+  options: {
+    locations: string[];   // e.g. ["Toronto", "Vancouver"]
+    types: string[];       // e.g. ["full-time", "contract"]
+  };
+}
+```
+
+**Description**
+
+Triggers the automation loop in the active tab's content script. The content script uses the `locations` and `types` arrays to filter jobs after fetching them. If no locations are provided in the popup's filter, the content script defaults to `["Toronto"]`.
+
+```javascript popup.js
+await chrome.tabs.sendMessage(tabs[0].id, {
+  type: "START_AUTOMATION",
+  options: { locations: selectedLocations, types: selectedJobTypes }
+});
+```
+
+  </Accordion>
+
+  <Accordion title="FETCH_JOBS" icon="magnifying-glass">
+
+| Field | Value |
+|-------|-------|
+| **Sender** | Content script (`content.js`) |
+| **Receiver** | Background service worker (`background.js`) |
+| **Async response required** | Yes — handler returns `true` |
+
+**Payload**
+
+```typescript
+{
+  type: "FETCH_JOBS";
+  site: "us" | "ca";
+  variables: object;   // GraphQL query variables, e.g. { location: "Toronto" }
+}
+```
+
+**Response**
+
+```typescript
+// Success
+{ success: true; data: object }
+
+// Failure
+{ success: false; error: string }
+```
+
+**Description**
+
+Asks the background service worker to fetch jobs from the GraphQL endpoint for the specified site. The background wraps the call in `queueRequest` (rate-limited) and retries up to `CONFIG.maxRetries` times on 401/403 responses before giving up.
+
+<Warning>
+  If no token is stored in `chrome.storage.local`, the background responds with `{ success: false, error: "No token found, login required" }`. Ensure the user is logged in before triggering automation.
+</Warning>
+
+  </Accordion>
+
+  <Accordion title="SAVE_TOKEN" icon="key">
+
+| Field | Value |
+|-------|-------|
+| **Sender** | Any component |
+| **Receiver** | Background service worker (`background.js`) |
+| **Async response required** | No |
+
+**Payload**
+
+```typescript
+{
+  type: "SAVE_TOKEN";
+  token: string;   // JWT or session token
+}
+```
+
+**Response**
+
+```typescript
+{ success: true }
+```
+
+**Description**
+
+Persists an auth token to `chrome.storage.local` under the key `"token"`. The background retrieves this token on every `FETCH_JOBS` call and injects it into the `Authorization` header of outbound GraphQL requests.
+
+  </Accordion>
+
+  <Accordion title="GET_TEMPLATES" icon="file-code">
+
+| Field | Value |
+|-------|-------|
+| **Sender** | Content script (`content.js`) |
+| **Receiver** | Background service worker (`background.js`) |
+| **Async response required** | No |
+
+**Payload**
+
+```typescript
+{
+  type: "GET_TEMPLATES";
+}
+```
+
+**Response**
+
+```typescript
+{
+  graphqlTemplate: { url: string; options: object } | null;
+  applyTemplate:   { url: string; options: object } | null;
+}
+```
+
+**Description**
+
+Retrieves the in-memory `graphqlTemplate` and `applyTemplate` stored in the service worker. These templates are populated by `SAVE_GRAPHQL` and `SAVE_APPLY` when the interceptor captures real requests from the page.
+
+If `graphqlTemplate` is `null`, the content script halts automation and alerts the user to trigger a job search manually first so the interceptor can capture the request.
+
+  </Accordion>
+
+  <Accordion title="SAVE_GRAPHQL" icon="database">
+
+| Field | Value |
+|-------|-------|
+| **Sender** | Content script (`content.js`), forwarded from interceptor |
+| **Receiver** | Background service worker (`background.js`) |
+| **Async response required** | No |
+
+**Payload**
+
+```typescript
+{
+  type: "SAVE_GRAPHQL";
+  data: {
+    url: string;      // GraphQL endpoint URL
+    options: object;  // Original fetch options (headers, body, method)
+  };
+}
+```
+
+**Description**
+
+Stores the captured GraphQL request shape as `graphqlTemplate` in the background's memory. This template is later retrieved via `GET_TEMPLATES` and replayed with modified `variables` to fetch jobs for each location in the automation loop.
+
+The interceptor detects GraphQL requests by checking whether the URL contains `"graphql"`.
+
+  </Accordion>
+
+  <Accordion title="SAVE_APPLY" icon="paper-plane">
+
+| Field | Value |
+|-------|-------|
+| **Sender** | Content script (`content.js`), forwarded from interceptor |
+| **Receiver** | Background service worker (`background.js`) |
+| **Async response required** | No |
+
+**Payload**
+
+```typescript
+{
+  type: "SAVE_APPLY";
+  data: {
+    url: string;      // Apply/application endpoint URL
+    options: object;  // Original fetch options (headers, body, method)
+  };
+}
+```
+
+**Description**
+
+Stores the captured apply request shape as `applyTemplate` in the background's memory. The interceptor captures apply requests by checking whether the URL contains `"apply"`, `"application"`, or `"schedule"`.
+
+  </Accordion>
+
+  <Accordion title="START_PROFILE" icon="circle-play">
+
+| Field | Value |
+|-------|-------|
+| **Sender** | Dashboard popup (`popup/dashboard.js` via `chrome.runtime.sendMessage`) |
+| **Receiver** | Background service worker |
+| **Async response required** | No |
+
+**Payload**
+
+```typescript
+{
+  type: "START_PROFILE";
+  profileId: string;   // ID of the profile to start
+}
+```
+
+**Description**
+
+Instructs the background service worker to begin processing the job queue for the specified profile. Equivalent to calling `startProfileQueue(profileId)` from the engine. Sent when the user clicks the **Start** button on a profile card in the dashboard.
+
+  </Accordion>
+
+  <Accordion title="STOP_PROFILE" icon="circle-stop">
+
+| Field | Value |
+|-------|-------|
+| **Sender** | Dashboard popup (`popup/dashboard.js` via `chrome.runtime.sendMessage`) |
+| **Receiver** | Background service worker |
+| **Async response required** | No |
+
+**Payload**
+
+```typescript
+{
+  type: "STOP_PROFILE";
+  profileId: string;   // ID of the profile to stop
+}
+```
+
+**Description**
+
+Signals the background service worker to halt the running queue for the specified profile after the current job finishes. Sent when the user clicks the **Stop** button on a profile card in the dashboard.
+
+  </Accordion>
+
+  <Accordion title="STORE_JWT" icon="key">
+
+| Field | Value |
+|-------|-------|
+| **Sender** | Dashboard popup (`popup/dashboard.js`) |
+| **Receiver** | Background service worker |
+| **Async response required** | No |
+
+**Payload**
+
+```typescript
+{
+  type: "STORE_JWT";
+  profileId: string;   // Profile to associate the token with (e.g. "default")
+  jwt: string;         // Raw JWT pasted by the user
+  siteUrl: string;     // Origin of the current tab
+}
+```
+
+**Description**
+
+Stores a manually provided JWT token for a profile. Used from the dashboard login flow: the user clicks **Login**, pastes their site JWT, and this message persists it to `chrome.storage.local` so subsequent API calls can use it for authorization.
+
+  </Accordion>
+
+  <Accordion title="LOG" icon="terminal">
+
+| Field | Value |
+|-------|-------|
+| **Sender** | Content script (`content.js`) or interceptor (`interceptor.js`) |
+| **Receiver** | Popup (`popup.js` via `chrome.runtime.onMessage`) |
+| **Async response required** | No |
+
+**Payload**
+
+```typescript
+{
+  type: "LOG";
+  message: string;   // Human-readable log entry
+}
+```
+
+**Description**
+
+Appends a text entry to the live log panel rendered in `popup.js`. The popup listener calls `appendLog(msg.message)`, which creates a `<p>` element inside `#log` and scrolls to the bottom. The log panel is capped at 50 entries — the oldest entry is removed when the limit is exceeded.
+
+The interceptor uses `LOG` to surface 401/403 errors intercepted on both `fetch` and `XMLHttpRequest` calls:
+
+```javascript content/interceptor.js
+chrome.runtime.sendMessage({
+  type: "LOG",
+  message: `401/403 intercepted on: ${args[0]}`
+});
+```
+
+  </Accordion>
+
+</AccordionGroup>
+
+---
+
+## Sending and receiving messages
+
+### Sending from the popup to a content script
+
+```javascript popup.js
+const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
+
+await chrome.tabs.sendMessage(tabs[0].id, {
+  type: "START_AUTOMATION",
+  options: { locations: ["Toronto"], types: ["full-time"] }
+});
+```
+
+### Sending from a content script to the background
+
+```javascript content.js
+// Fire-and-forget (no response needed)
+chrome.runtime.sendMessage({
+  type: "SAVE_GRAPHQL",
+  data: { url, options }
+});
+
+// With response (GET_TEMPLATES)
+const templates = await new Promise((resolve) => {
+  chrome.runtime.sendMessage({ type: "GET_TEMPLATES" }, resolve);
+});
+```
+
+### Receiving a message and responding asynchronously
+
+```javascript background.js
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg.type === "FETCH_JOBS") {
+    // Must return true to keep the channel open for async sendResponse
+    queueRequest(() => fetchJobs(msg.site, msg.variables))
+      .then(data  => sendResponse({ success: true, data }))
+      .catch(err  => sendResponse({ success: false, error: err.message }));
+
+    return true; // <-- required for async response
+  }
+});
+```
+
+<Warning>
+  If you forget `return true` in a listener that calls `sendResponse` asynchronously, Chrome will close the message channel before your Promise resolves and the response will never arrive. The calling side will receive `undefined`.
+</Warning>
+
+---
+
+## Related pages
+
+<CardGroup cols={2}>
+  <Card title="Architecture" icon="sitemap" href="/reference/architecture">
+    How QuickBot's four components fit together and the full message flow diagram.
+  </Card>
+  <Card title="API overview" icon="code" href="/reference/api-overview">
+    Internal module reference for QuickBot's JavaScript API surface.
+  </Card>
+  <Card title="Queue" icon="clock" href="/reference/queue">
+    Rate-limited request queue that serializes all outbound GraphQL calls.
+  </Card>
+  <Card title="Auth" icon="lock" href="/reference/auth">
+    Profile session management, token storage, and CSRF refresh.
+  </Card>
+</CardGroup>

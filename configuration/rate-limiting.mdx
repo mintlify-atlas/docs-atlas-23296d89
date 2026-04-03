@@ -1,0 +1,159 @@
+---
+title: "Rate Limiting"
+description: "QuickBot's built-in request queue keeps you within safe rate limits and avoids bot detection."
+---
+
+QuickBot uses a multi-layer approach to stay within safe request rates: a central queue enforces a hard cap on requests per second, exponential backoff handles failures, and randomized delays mimic human timing throughout every step of the automation.
+
+## Request queue (`services/queue.js`)
+
+All outbound API calls pass through a singleton queue. The queue allows a maximum of **3 requests per second**, with each slot separated by approximately **333ms**.
+
+```javascript services/queue.js
+const queue = [];
+let processing = false;
+const RATE_LIMIT = 3; // max requests per second
+const INTERVAL = 1000 / RATE_LIMIT; // ~333ms between requests
+```
+
+### Enqueueing a request
+
+Any code that needs to make an API call wraps it in `enqueueRequest`. This returns a Promise that resolves or rejects when the queued function is eventually executed.
+
+```javascript services/queue.js
+export function enqueueRequest(fn) {
+  return new Promise((resolve, reject) => {
+    queue.push({ fn, resolve, reject });
+    processQueue();
+  });
+}
+```
+
+### Processing the queue
+
+The queue processes one item at a time. After each item completes (success or failure), the next item is scheduled with `setTimeout` to enforce the rate interval.
+
+```javascript services/queue.js
+function processQueue() {
+  if (processing) return;
+  processing = true;
+
+  const processNext = async () => {
+    if (queue.length === 0) {
+      processing = false;
+      return;
+    }
+
+    const { fn, resolve, reject } = queue.shift();
+    try {
+      const result = await fn();
+      resolve(result);
+    } catch (err) {
+      reject(err);
+    }
+
+    setTimeout(processNext, INTERVAL); // respect rate limit
+  };
+
+  processNext();
+}
+```
+
+## Exponential backoff
+
+When a job application fails, `processJobs` retries up to `maxRetries` times (default: 3) using exponential backoff with jitter. The delay grows with each attempt and includes randomness to avoid synchronized retries across multiple profiles.
+
+```javascript services/queue.js
+async function processJobs(jobs, handler, maxRetries = 3) {
+  for (const job of jobs) {
+    let attempt = 0;
+
+    while (attempt < maxRetries) {
+      try {
+        await handler(job);
+        logToUI(`✅ Applied: ${job.id}`);
+        break;
+      } catch (err) {
+        attempt++;
+
+        const delay = Math.pow(2, attempt) * 500 + Math.random() * 500;
+
+        logToUI(`⚠️ Retry ${attempt} for ${job.id} in ${delay}ms`);
+
+        await new Promise(r => setTimeout(r, delay));
+
+        if (attempt === maxRetries) {
+          logToUI(`❌ Failed: ${job.id}`);
+        }
+      }
+    }
+  }
+}
+```
+
+Backoff timing by attempt (approximate, before jitter):
+
+| Attempt | Base delay | With max jitter |
+|---------|------------|-----------------|
+| 1 | 1000ms | ~1500ms |
+| 2 | 2000ms | ~2500ms |
+| 3 | 4000ms | ~4500ms |
+
+## Anti-ban delays
+
+### Random delay (`core/antiBan.js`)
+
+Between discrete automation steps, QuickBot injects a random pause to break any detectable timing pattern.
+
+```javascript core/antiBan.js
+export async function randomDelay(min = 1000, max = 3000) {
+  const ms = Math.floor(Math.random() * (max - min + 1)) + min;
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+```
+
+The default range is **1000–3000ms**. Call sites can pass custom `min`/`max` values if a specific step requires a longer or shorter pause.
+
+### Per-request delay (`services/api.js`)
+
+Before every fetch, `api.js` waits for a random delay of **700–1300ms**:
+
+```javascript services/api.js
+function randomDelay() {
+  return 700 + Math.random() * 600;
+}
+```
+
+This fires before every `fetchJobs` call, adding natural variance at the network level in addition to the queue interval.
+
+### Anti-401 headers (`services/api.js`)
+
+All requests include `x-requested-with: XMLHttpRequest` to signal that the request originates from an XHR context. This header is required by some site backends to return proper JSON error responses rather than HTML login redirects.
+
+```javascript services/api.js
+function anti401Headers(headers) {
+  return { ...headers, "x-requested-with": "XMLHttpRequest" };
+}
+```
+
+## CONFIG reference
+
+Two values in `config.js` also influence request pacing:
+
+| Key | Value | Effect |
+|-----|-------|--------|
+| `REQUEST_DELAY` | `1000ms` | Base delay used as a reference for request spacing. |
+| `MAX_PARALLEL_APPLICATIONS` | `2` | Caps the number of concurrent application attempts across profiles. |
+
+<Tip>
+  Do not lower `RATE_LIMIT` below `2` requests per second. Sites with bot-detection systems monitor request frequency, and sustained rates above their threshold can trigger a temporary or permanent account ban.
+</Tip>
+
+<CardGroup cols={2}>
+  <Card title="Anti-ban guide" icon="shield-halved" href="/guides/anti-ban">
+    Full overview of every technique QuickBot uses to stay undetected.
+  </Card>
+  <Card title="Troubleshooting" icon="triangle-exclamation" href="/guides/troubleshooting">
+    Steps to diagnose rate-limiting errors and 401 failures.
+  </Card>
+</CardGroup>

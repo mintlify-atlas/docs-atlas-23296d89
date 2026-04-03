@@ -1,0 +1,86 @@
+---
+title: "Introduction"
+description: "QuickBot automates job applications across US and Canadian job sites — so you can apply to hundreds of positions while you focus on what matters."
+---
+
+## What is QuickBot?
+
+QuickBot is a Chrome extension that takes the repetitive work out of job hunting. Once installed, it silently intercepts your live session requests, captures the exact API calls your browser makes to job sites, and replays them at scale — applying to matching jobs automatically across both US (`.com`) and Canadian (`.ca`) sites.
+
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Install the extension and run your first automation in minutes
+  </Card>
+  <Card title="Installation" icon="puzzle-piece" href="/installation">
+    Sideload the extension into Chrome from source
+  </Card>
+  <Card title="Automation Engine" icon="gears" href="/features/automation-engine">
+    Understand how job fetching, filtering, and applying works
+  </Card>
+  <Card title="Multi-Profile Support" icon="users" href="/features/multi-profile">
+    Run independent automation queues for multiple accounts
+  </Card>
+</CardGroup>
+
+## How it works
+
+QuickBot works in three stages:
+
+<Steps>
+  <Step title="Capture your session">
+    Navigate to a job site and log in as you normally would. QuickBot's request interceptor automatically captures your live GraphQL and apply API templates in the background.
+  </Step>
+  <Step title="Configure your search">
+    Open the QuickBot popup, add your target locations, and select job types (Full-time, Part-time, Contract, Freelance). Your settings are saved for future sessions.
+  </Step>
+  <Step title="Start automation">
+    Click **Start Automation**. QuickBot fetches matching jobs, filters them against your criteria, and applies to each one — with rate limiting and retry logic built in to keep your account safe.
+  </Step>
+</Steps>
+
+## Key features
+
+<CardGroup cols={2}>
+  <Card title="Smart Apply Engine" icon="brain" href="/features/smart-apply">
+    API-first apply with automatic fallback to DOM interaction when the API is unavailable
+  </Card>
+  <Card title="Request Interceptor" icon="network-wired" href="/features/request-interceptor">
+    Captures live GraphQL and apply templates from your active browser session
+  </Card>
+  <Card title="Rate Limiting" icon="gauge" href="/configuration/rate-limiting">
+    Built-in request queue keeping you under 3 requests/second with random human-like delays
+  </Card>
+  <Card title="Anti-Ban Protection" icon="shield" href="/guides/anti-ban">
+    Exponential backoff, stealth Puppeteer mode, and randomized delays
+  </Card>
+</CardGroup>
+
+## Supported sites
+
+QuickBot currently supports job sites on two domains:
+
+| Region | Domain | Apply Method |
+|--------|--------|-------------|
+| United States | `.com` sites (e.g. Indeed) | Multi-step application flow |
+| Canada | `.ca` sites | Direct API apply with schedule selection |
+
+<Note>
+  QuickBot requires you to be actively logged in to the job site in your Chrome browser. It uses your existing session cookies — no passwords are stored by the extension.
+</Note>
+
+## Explore the docs
+
+<CardGroup cols={2}>
+  <Card title="First Automation" icon="play" href="/guides/first-automation">
+    Step-by-step walkthrough of your first job application run
+  </Card>
+  <Card title="Troubleshooting" icon="wrench" href="/guides/troubleshooting">
+    Fix common issues like 401 errors, missing templates, and stuck queues
+  </Card>
+  <Card title="Architecture" icon="sitemap" href="/reference/architecture">
+    Understand the extension's component structure and message flow
+  </Card>
+  <Card title="Message Types" icon="message" href="/reference/message-types">
+    Chrome runtime message reference for all extension communication
+  </Card>
+</CardGroup>

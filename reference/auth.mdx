@@ -1,0 +1,211 @@
+---
+title: "Auth Reference"
+description: "Functions for managing profile sessions, tokens, and login state."
+---
+
+Auth functions are exported from `services/auth.js`. They read and write profile data to `chrome.storage.local` under the key `jobAutoProfiles`. Each profile is keyed by a `profileId` string and stores tokens, status, and a job queue.
+
+<Info>
+  After a successful login or CSRF refresh, `updateHeaders` is called internally to keep `API_CONFIG.HEADERS` in sync for subsequent requests.
+</Info>
+
+---
+
+## `login(profileId, email, password)`
+
+POSTs credentials to `/auth/login`, stores the returned `authToken` and `csrfToken` on the profile in `chrome.storage.local`, and updates `API_CONFIG.HEADERS`.
+
+### Parameters
+
+<ParamField path="body.profileId" type="string" required>
+  Identifier for the local profile to associate the session with.
+</ParamField>
+
+<ParamField path="body.email" type="string" required>
+  Account email address.
+</ParamField>
+
+<ParamField path="body.password" type="string" required>
+  Account password.
+</ParamField>
+
+### Response
+
+<ResponseField name="profile" type="object">
+  The updated profile object stored in `chrome.storage.local`.
+  <Expandable title="properties">
+    <ResponseField name="authToken" type="string">
+      Bearer token for subsequent API requests.
+    </ResponseField>
+    <ResponseField name="csrfToken" type="string">
+      CSRF token injected into `X-CSRF-TOKEN` header.
+    </ResponseField>
+    <ResponseField name="status" type="string">
+      Profile status. Set to `"idle"` after login.
+    </ResponseField>
+    <ResponseField name="queue" type="array">
+      Job queue for the profile. Initialized to `[]` if the profile did not exist.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+```javascript services/auth.js
+export async function login(profileId, email, password) {
+  const res = await apiRequest("/auth/login", {
+    method: "POST",
+    body: JSON.stringify({ email, password })
+  });
+
+  const { authToken, csrfToken } = res;
+
+  const profiles = await getProfiles();
+  if (!profiles[profileId]) profiles[profileId] = { queue: [], status: 'idle' };
+
+  profiles[profileId].authToken = authToken;
+  profiles[profileId].csrfToken = csrfToken;
+  profiles[profileId].status = 'idle';
+
+  await saveProfiles(profiles);
+  updateHeaders(authToken, csrfToken);
+  return profiles[profileId];
+}
+```
+
+---
+
+## `signup(email, password)`
+
+POSTs registration data to `/auth/signup`.
+
+### Parameters
+
+<ParamField path="body.email" type="string" required>
+  Email address for the new account.
+</ParamField>
+
+<ParamField path="body.password" type="string" required>
+  Password for the new account.
+</ParamField>
+
+### Response
+
+<ResponseField name="response" type="object">
+  Raw server response object returned by the signup endpoint.
+</ResponseField>
+
+---
+
+## `getProfiles()`
+
+Returns all profiles stored in `chrome.storage.local` under `jobAutoProfiles`.
+
+### Response
+
+<ResponseField name="profiles" type="object">
+  Object keyed by `profileId`. Returns `{}` if no profiles have been saved.
+  <Expandable title="profile shape">
+    <ResponseField name="authToken" type="string">
+      Bearer token for API authentication.
+    </ResponseField>
+    <ResponseField name="csrfToken" type="string">
+      CSRF token for protected endpoints.
+    </ResponseField>
+    <ResponseField name="status" type="string">
+      Profile status: `"idle"` or `"running"`.
+    </ResponseField>
+    <ResponseField name="queue" type="array">
+      Pending jobs queued for automated application.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+---
+
+## `saveProfiles(profiles)`
+
+Persists the full profiles object to `chrome.storage.local`.
+
+### Parameters
+
+<ParamField path="body.profiles" type="object" required>
+  Complete profiles map keyed by `profileId`. Overwrites the existing stored value.
+</ParamField>
+
+---
+
+## `refreshCsrf(profileId)`
+
+GETs a fresh CSRF token from `/auth/csrf` and updates the profile in storage.
+
+### Parameters
+
+<ParamField path="path.profileId" type="string" required>
+  ID of the profile whose CSRF token should be refreshed. The profile must already have a valid `authToken`.
+</ParamField>
+
+### Response
+
+<ResponseField name="csrfToken" type="string">
+  The newly issued CSRF token.
+</ResponseField>
+
+<Warning>
+  Throws if the profile does not exist in storage or has no `authToken`.
+</Warning>
+
+---
+
+## `refreshSession(profile)`
+
+Reloads the currently active Chrome tab to force cookies and session data to update.
+
+### Parameters
+
+<ParamField path="body.profile" type="object" required>
+  Profile object. Must include an `id` field (used for logging only).
+</ParamField>
+
+### Response
+
+<ResponseField name="success" type="boolean">
+  Returns `true` after the tab has been reloaded and a 3-second wait has elapsed. Returns `false` if no active tab was found.
+</ResponseField>
+
+```javascript services/auth.js
+export async function refreshSession(profile) {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+
+  if (!tab?.id) return false;
+
+  await chrome.tabs.reload(tab.id);
+  await new Promise(r => setTimeout(r, 3000));
+
+  return true;
+}
+```
+
+---
+
+## `getSiteSession(siteUrl)`
+
+Queries the active tab matching `siteUrl` for a JWT by inspecting `localStorage`, `sessionStorage`, and `window.__AUTH_TOKEN__`. If a token is found, it is automatically saved to the `"default"` profile.
+
+### Parameters
+
+<ParamField path="query.siteUrl" type="string" required>
+  Base URL of the site to query (e.g. `"https://example.com"`). Matched as `siteUrl/*`.
+</ParamField>
+
+### Response
+
+<ResponseField name="session" type="object">
+  <Expandable title="properties">
+    <ResponseField name="authToken" type="string">
+      Detected JWT. Only present if a token was found in the tab.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<Tip>
+  Token detection checks sources in this order: `localStorage.jwtToken` → `sessionStorage.jwtToken` → `window.__AUTH_TOKEN__`. Returns `{}` if no token is found or no matching active tab exists.
+</Tip>
